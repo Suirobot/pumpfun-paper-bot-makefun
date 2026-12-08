@@ -37,6 +37,7 @@ const BREAKOUT_SL = 0.15;
 const BREAKOUT_MAX_HOLD = 600; // slots
 
 // ---- scalp book ---------------------------------------------------------------
+const SCALP_ENABLED = false; // v5 experiment: breakout book only (grade-local decides)
 const WINDOW_SLOTS = 36; // tape length the signal reads
 const MIN_AGE_SLOTS = 45; // ignore curves younger than this
 const MIN_RQ_SOL = 1.5; // real SOL reserve band at entry
@@ -308,7 +309,7 @@ await runBot({
 
       // ---- scalp entries ------------------------------------------------------
       const seen = new Set<Pubkey>();
-      for (const e of batch.events) {
+      for (const e of SCALP_ENABLED ? batch.events : []) {
         if (orders.length >= caps.max_orders_per_batch) break;
         if (mainOpen >= MAX_MAIN_POSITIONS || exposure >= MAX_EXPOSURE_SOL) break;
         const mint = e.mint;
