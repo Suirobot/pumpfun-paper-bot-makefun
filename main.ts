@@ -96,6 +96,10 @@ const tradedCoins = new Set<Pubkey>(); // mints where our filled buys reached th
 const ourBuySol = new Map<Pubkey, number>(); // cumulative filled buy SOL per mint
 
 let peakEquitySol = 0;
+/** Mints ordered in the batch currently being answered; their bookkeeping must survive
+ *  the end-of-batch cleanup, because the shim records the orders only after onBatch
+ *  returns, so a just-bought mint is not yet in positions or pending during cleanup. */
+const orderedThisBatch = new Set<Pubkey>();
 
 function priceOf(state: BotState, mint: Pubkey): number {
   const c = state.curves.get(mint);
@@ -160,6 +164,7 @@ await runBot({
     const nowSlot = batch.slot;
     const { caps } = state.hello;
     const txFeeSol = Number(state.txFeeLamports()) / SOL;
+    orderedThisBatch.clear();
 
     // Fold this batch into the tapes and watch reserves for the breakout cross.
     const crossed = new Set<Pubkey>();
@@ -211,7 +216,12 @@ await runBot({
 
     // ---- exits first: capital back beats a new idea --------------------------
     for (const [mint, pos] of state.positions) {
-      const info = held.get(mint);
+      let info = held.get(mint);
+      if (info === undefined && !probesOpen.has(mint)) {
+        // Defensive: a position without bookkeeping still gets an exit rule.
+        info = { kind: 'scalp', openedSlot: nowSlot, exiting: false };
+        held.set(mint, info);
+      }
       if (info === undefined || info.exiting) continue;
       const value = valueOf(state, mint);
       const cost = Number(pos.cost_lamports) / SOL;
@@ -282,6 +292,7 @@ await runBot({
       if (amount < 0.01 || free < amount + txFeeSol) return false;
       orders.push({ side: 'buy', mint, quote_lamports: BigInt(Math.floor(amount * SOL)), max_slippage_bps: BUY_SLIPPAGE_BPS });
       held.set(mint, { kind, openedSlot: nowSlot, exiting: false });
+      orderedThisBatch.add(mint);
       entriesUsed.set(mint, (entriesUsed.get(mint) ?? 0) + 1);
       mainOpen++;
       exposure += amount;
@@ -330,13 +341,16 @@ await runBot({
         if (cap >= PROBE_SOL && free >= PROBE_SOL + txFeeSol) {
           orders.push({ side: 'buy', mint: best, quote_lamports: BigInt(Math.floor(PROBE_SOL * SOL)), max_slippage_bps: BUY_SLIPPAGE_BPS });
           probesOpen.set(best, false);
+          orderedThisBatch.add(best);
           spend(PROBE_SOL);
         }
       }
     }
 
-    // Forget bookkeeping for mints whose position is fully closed.
+    // Forget bookkeeping for mints whose position is fully closed (never for a mint
+    // ordered in this very batch: its fill has not landed yet).
     for (const mint of [...held.keys()]) {
+      if (orderedThisBatch.has(mint)) continue;
       if (!state.positions.has(mint) && !busy(mint)) held.delete(mint);
     }
 
