@@ -17,7 +17,7 @@
 //   - the price rose modestly over the window and still sits near the window high.
 // Sizing: a small first buy, one add into strength, a hard cap per position and a cap on
 // total exposure, plus an equity drawdown brake that stops new entries after a bad run.
-// Exits: stop loss, trailing stop, flow fade, or a time limit, whichever fires first.
+// Exits: take profit, stop loss, trailing stop, flow fade, or a time limit, first one wins.
 // Guardrail probes: the sprint only ranks bots that round-trip at least 0.01 SOL on at
 // least 20 coins, so when the main book is behind that pace the bot runs tiny probe round
 // trips (buy, then sell as soon as the fill lands) on liquid curves.
@@ -34,9 +34,10 @@ const WINDOW_SLOTS = 36; // tape length the signal reads
 const MIN_AGE_SLOTS = 45; // ignore curves younger than this
 const MIN_RQ_SOL = 1.5; // real SOL reserve band at entry
 const MAX_RQ_SOL = 55;
-const MIN_NET_SOL = 0.9; // net inflow over the window
+const MIN_NET_SOL = 1.5; // net inflow over the window
 const MIN_BUY_TRADES = 4;
-const MIN_BUYERS = 4;
+const MIN_BUYERS = 6;
+const MIN_BUY_SHARE = 0.7; // buy SOL must be at least this share of all window volume
 const MIN_PRICE_UP = 0.03; // price change over the window
 const MAX_PRICE_UP = 1.1;
 const NEAR_HIGH = 0.9; // price must be at least this share of the window high
@@ -52,17 +53,18 @@ const BUY_SLIPPAGE_BPS = 1_500;
 const SELL_SLIPPAGE_BPS = 10_000;
 
 // ---- exits ------------------------------------------------------------------
-const STOP_LOSS = 0.18; // sell when value <= cost * (1 - STOP_LOSS)
+const STOP_LOSS = 0.15; // sell when value <= cost * (1 - STOP_LOSS)
+const TAKE_PROFIT = 0.5; // sell when value >= cost * (1 + TAKE_PROFIT): lock the win
 const TRAIL_ARM = 0.25; // trailing stop arms at +25%
 const TRAIL_DROP = 0.15; // then sells at -15% from the best value seen
 const MAX_HOLD_SLOTS = 1_200;
-const FADE_WINDOW = 45; // flow fade lookback
-const FADE_NET_SOL = -0.6; // exit when net inflow over the fade window is this negative
+const FADE_WINDOW = 30; // flow fade lookback
+const FADE_NET_SOL = -0.35; // exit when net inflow over the fade window is this negative
 const COOLDOWN_SLOTS = 250; // wait after an exit before re-entering the same mint
 const MAX_ENTRIES_PER_MINT = 2;
 
 // ---- guardrail probes -------------------------------------------------------
-const TARGET_COINS = 24; // aim above the 20-coin bar for margin
+const TARGET_COINS = 22; // aim above the 20-coin bar for margin, with less probe fee drag
 const PROBE_SOL = 0.012; // just over the 0.01 SOL round-trip minimum
 const PROBE_MIN_RQ_SOL = 3;
 const MAX_PROBES_OPEN = 2;
@@ -116,6 +118,7 @@ function windowStats(mint: Pubkey, nowSlot: number, span: number) {
   let net = 0;
   let buys = 0;
   let buySol = 0;
+  let totalSol = 0;
   const buyers = new Set<Pubkey>();
   let firstPrice = 0;
   let lastPrice = 0;
@@ -127,6 +130,7 @@ function windowStats(mint: Pubkey, nowSlot: number, span: number) {
     if (t.slot < from) continue;
     const signed = t.isBuy ? t.sol : -t.sol;
     net += signed;
+    totalSol += t.sol;
     if (t.slot < mid) olderNet += signed;
     else newerNet += signed;
     if (t.isBuy) {
@@ -138,7 +142,7 @@ function windowStats(mint: Pubkey, nowSlot: number, span: number) {
     lastPrice = t.price;
     if (t.price > high) high = t.price;
   }
-  return { net, buys, buySol, buyers: buyers.size, firstPrice, lastPrice, high, olderNet, newerNet };
+  return { net, buys, buySol, totalSol, buyers: buyers.size, firstPrice, lastPrice, high, olderNet, newerNet };
 }
 
 function entrySignal(state: BotState, mint: Pubkey, nowSlot: number): boolean {
@@ -149,6 +153,7 @@ function entrySignal(state: BotState, mint: Pubkey, nowSlot: number): boolean {
   if (rq < MIN_RQ_SOL || rq > MAX_RQ_SOL) return false;
   const s = windowStats(mint, nowSlot, WINDOW_SLOTS);
   if (s.buys < MIN_BUY_TRADES || s.buyers < MIN_BUYERS || s.net < MIN_NET_SOL) return false;
+  if (s.totalSol <= 0 || s.buySol / s.totalSol < MIN_BUY_SHARE) return false;
   if (s.firstPrice <= 0 || s.high <= 0) return false;
   const up = s.lastPrice / s.firstPrice - 1;
   if (up < MIN_PRICE_UP || up > MAX_PRICE_UP) return false;
@@ -211,11 +216,12 @@ await runBot({
       if (value > info.peakValueSol) info.peakValueSol = value;
       const cost = Number(pos.cost_lamports) / SOL;
       const fade = windowStats(mint, nowSlot, FADE_WINDOW).net;
+      const profitHit = value >= cost * (1 + TAKE_PROFIT);
       const stopHit = value <= cost * (1 - STOP_LOSS);
       const trailHit = info.peakValueSol >= cost * (1 + TRAIL_ARM) && value <= info.peakValueSol * (1 - TRAIL_DROP);
       const fadeHit = fade <= FADE_NET_SOL;
       const timeHit = nowSlot - info.openedSlot >= MAX_HOLD_SLOTS;
-      if (stopHit || trailHit || fadeHit || timeHit) {
+      if (profitHit || stopHit || trailHit || fadeHit || timeHit) {
         orders.push({ side: 'sell', mint, token_amount: pos.token_amount, max_slippage_bps: SELL_SLIPPAGE_BPS });
         info.exiting = true;
         cooldownUntil.set(mint, nowSlot + COOLDOWN_SLOTS);
