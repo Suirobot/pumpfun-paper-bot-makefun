@@ -67,7 +67,7 @@ const MAX_ENTRIES_PER_MINT = 2;
 
 // ---- guardrail probes ---------------------------------------------------------
 const TARGET_COINS = 22; // aim above the 20-coin bar for margin
-const PROBE_SOL = 0.012; // just over the 0.01 SOL round-trip minimum
+const PROBE_SOL = 0.05; // v7 experiment: larger probes — the liquid-coin drift may cover fees
 const PROBE_MIN_RQ_SOL = 3;
 const MAX_PROBES_OPEN = 2;
 
