@@ -30,6 +30,7 @@ import { LAMPORTS_PER_SOL, runBot, type Batch, type BotState, type OrderInput, t
 const SOL = Number(LAMPORTS_PER_SOL);
 
 // ---- breakout book ----------------------------------------------------------
+const BREAKOUT_ENABLED = false; // v6 experiment: probes only (grade-local decides)
 const BREAKOUT_RQ_SOL = 20; // real SOL reserve crossing line
 const BREAKOUT_STAKE_SOL = 0.15;
 const BREAKOUT_TP = 0.3;
@@ -303,7 +304,7 @@ await runBot({
 
     if (!brakeOn) {
       // ---- breakouts first: the strongest measured edge ----------------------
-      for (const mint of crossed) {
+      for (const mint of BREAKOUT_ENABLED ? crossed : []) {
         if (tryBuy(mint, 'breakout', BREAKOUT_STAKE_SOL)) breakoutDone.add(mint);
       }
 
