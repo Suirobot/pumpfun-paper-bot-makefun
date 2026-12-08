@@ -67,7 +67,7 @@ const MAX_ENTRIES_PER_MINT = 2;
 
 // ---- guardrail probes ---------------------------------------------------------
 const TARGET_COINS = 22; // aim above the 20-coin bar for margin
-const PROBE_SOL = 0.05; // v7 experiment: larger probes — the liquid-coin drift may cover fees
+const PROBE_SOL = 0.0105; // barely over the 0.01 SOL round-trip minimum: fee drag scales with size
 const PROBE_MIN_RQ_SOL = 3;
 const MAX_PROBES_OPEN = 2;
 
@@ -325,17 +325,22 @@ await runBot({
     // No pace clock: whenever the coin count is behind target and a position slot is
     // free, spend one cheap round trip on the most liquid curve in this batch.
     if (tradedCoins.size < TARGET_COINS && probesOpen.size < MAX_PROBES_OPEN && state.committedPositionCount() < caps.max_open_positions) {
+      // Prefer the liquid curve whose recent flow is most positive: a probe is held for
+      // only a few slots, and a coin money is flowing into drifts up over that gap
+      // instead of down, which offsets part of the round-trip fees.
       let best: Pubkey | null = null;
-      let bestRq = 0;
+      let bestScore = -Infinity;
       for (const e of batch.events) {
         const mint = e.mint;
         if (tradedCoins.has(mint) || busy(mint) || held.has(mint)) continue;
         const curve = state.curves.get(mint);
         if (curve === undefined || curve.complete) continue;
         const rq = Number(curve.real_quote_reserves) / SOL;
-        if (rq >= PROBE_MIN_RQ_SOL && rq > bestRq) {
+        if (rq < PROBE_MIN_RQ_SOL) continue;
+        const score = windowStats(mint, nowSlot, FADE_WINDOW).net;
+        if (score > bestScore) {
           best = mint;
-          bestRq = rq;
+          bestScore = score;
         }
       }
       if (best !== null && orders.length < caps.max_orders_per_batch) {
